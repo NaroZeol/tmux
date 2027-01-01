@@ -501,7 +501,7 @@ main(int argc, char **argv)
 		case 'h':
 			usage(0);
 		case 'V':
-			printf("tmux %s\n", getversion());
+			printf("tmux %s (NaroZeol fork)\n", getversion());
 			exit(0);
 		case 'l':
 			flags |= CLIENT_LOGIN;

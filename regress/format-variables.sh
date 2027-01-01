@@ -393,7 +393,7 @@ if [ "$($TMUX list-buffers -F '#{buffer_name}=#{buffer_sample}')" != \
 fi
 
 # Version reported by the variable matches tmux -V.
-VER=$($TMUX -V | sed 's/^tmux //')
+VER=$($TMUX -V | sed 's/^tmux //; s/ (.*)$//')
 test_var version "$VER" -t "$TGT"
 
 # Client variables from each kind of client.
