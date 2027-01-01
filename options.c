@@ -1462,6 +1462,9 @@ options_push_changes(struct options *oo, const char *name)
 		TAILQ_FOREACH(loop, &clients, entry)
 			server_client_set_key_table(loop, NULL);
 	}
+	if (strcmp(name, "easy-motion-preset") == 0)
+		key_bindings_apply_easy_motion_preset(
+		    options_get_number(global_options, name));
 	if (strcmp(name, "user-keys") == 0) {
 		TAILQ_FOREACH(loop, &clients, entry) {
 			if (loop->tty.flags & TTY_OPENED)

@@ -116,6 +116,10 @@ static const char *options_table_unicode_cluster_width_list[] = {
 static const char *options_table_extended_keys_list[] = {
 	"off", "on", "always", NULL
 };
+
+static const char *options_table_easy_motion_preset_list[] = {
+	"off", "space", "flash", NULL
+};
 static const char *options_table_extended_keys_format_list[] = {
 	"csi-u", "xterm", NULL
 };
@@ -448,6 +452,14 @@ const struct options_table_entry options_table[] = {
 	  .scope = OPTIONS_TABLE_SERVER,
 	  .default_str = TMUX_TERM,
 	  .text = "Default for the 'TERM' environment variable."
+	},
+
+	{ .name = "easy-motion-preset",
+	  .type = OPTIONS_TABLE_CHOICE,
+	  .scope = OPTIONS_TABLE_SERVER,
+	  .choices = options_table_easy_motion_preset_list,
+	  .default_num = 0,
+	  .text = "Key binding preset for native copy-mode easy-motion."
 	},
 
 	{ .name = "disable-backoff",
@@ -1656,6 +1668,58 @@ const struct options_table_entry options_table[] = {
 	  .flags = OPTIONS_TABLE_IS_STYLE,
 	  .separator = ",",
 	  .text = "Style of the line containing the cursor in copy mode."
+	},
+
+	{ .name = "copy-mode-easy-motion-keys",
+	  .type = OPTIONS_TABLE_STRING,
+	  .scope = OPTIONS_TABLE_WINDOW,
+	  .default_str = "asdghklqwertyuiopzxcvbnmfj;",
+	  .text = "Target label keys for easy-motion in copy mode."
+	},
+
+	{ .name = "copy-mode-easy-motion-dim-style",
+	  .type = OPTIONS_TABLE_STRING,
+	  .scope = OPTIONS_TABLE_WINDOW,
+	  .default_str = "fg=colour242",
+	  .flags = OPTIONS_TABLE_IS_STYLE,
+	  .separator = ",",
+	  .text = "Style of dimmed text during easy-motion in copy mode."
+	},
+
+	{ .name = "copy-mode-easy-motion-style",
+	  .type = OPTIONS_TABLE_STRING,
+	  .scope = OPTIONS_TABLE_WINDOW,
+	  .default_str = "fg=themered,bold",
+	  .flags = OPTIONS_TABLE_IS_STYLE,
+	  .separator = ",",
+	  .text = "Style of direct target labels during easy-motion in copy mode."
+	},
+
+	{ .name = "copy-mode-easy-motion-first-style",
+	  .type = OPTIONS_TABLE_STRING,
+	  .scope = OPTIONS_TABLE_WINDOW,
+	  .default_str = "fg=brightyellow,bold",
+	  .flags = OPTIONS_TABLE_IS_STYLE,
+	  .separator = ",",
+	  .text = "Style of first key of grouped labels during easy-motion in copy mode."
+	},
+
+	{ .name = "copy-mode-easy-motion-second-style",
+	  .type = OPTIONS_TABLE_STRING,
+	  .scope = OPTIONS_TABLE_WINDOW,
+	  .default_str = "fg=themeyellow,bold",
+	  .flags = OPTIONS_TABLE_IS_STYLE,
+	  .separator = ",",
+	  .text = "Style of second preview key of grouped labels during easy-motion in copy mode."
+	},
+
+	{ .name = "copy-mode-easy-motion-match-style",
+	  .type = OPTIONS_TABLE_STRING,
+	  .scope = OPTIONS_TABLE_WINDOW,
+	  .default_str = "#{E:copy-mode-match-style}",
+	  .flags = OPTIONS_TABLE_IS_STYLE,
+	  .separator = ",",
+	  .text = "Style of matched query text during incremental easy-motion in copy mode."
 	},
 
 	{ .name = "copy-mode-line-number-style",

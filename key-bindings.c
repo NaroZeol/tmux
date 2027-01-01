@@ -770,6 +770,91 @@ key_bindings_init(void)
 	cmdq_append(NULL, cmdq_get_callback(key_bindings_init_done, NULL));
 }
 
+enum easy_motion_preset {
+	EASY_MOTION_PRESET_OFF = 0,
+	EASY_MOTION_PRESET_SPACE,
+	EASY_MOTION_PRESET_FLASH,
+};
+
+struct easy_motion_preset_entry {
+	enum easy_motion_preset	 preset;
+	const char		*table;
+	key_code		 key;
+	const char		*cmd;
+	const char		*note;
+};
+
+static const struct easy_motion_preset_entry easy_motion_preset_table[] = {
+	{ EASY_MOTION_PRESET_SPACE, "prefix", ' ',
+	  "copy-mode -E", "Start easy-motion" },
+	{ EASY_MOTION_PRESET_SPACE, "copy-mode-vi", ' ',
+	  "send-keys -X easy-motion", "Start easy-motion" },
+	{ EASY_MOTION_PRESET_SPACE, "copy-mode", ' ' | KEYC_META,
+	  "send-keys -X easy-motion", "Start easy-motion" },
+	{ EASY_MOTION_PRESET_FLASH, "prefix", ' ',
+	  "if -F '#{pane_in_mode}' { send-keys -X easy-motion flash }"
+	  " { copy-mode; send-keys -X easy-motion -q flash }",
+	  "Start easy-motion flash" },
+	{ EASY_MOTION_PRESET_FLASH, "copy-mode-vi", 's',
+	  "send-keys -X easy-motion flash", "Start easy-motion flash" },
+	{ EASY_MOTION_PRESET_FLASH, "copy-mode", 's',
+	  "send-keys -X easy-motion flash", "Start easy-motion flash" },
+};
+
+static void
+key_bindings_preset_bind(const struct easy_motion_preset_entry *e)
+{
+	struct cmd_parse_result	*pr;
+	struct key_table	*kt;
+	struct key_binding	*bd;
+
+	pr = cmd_parse_from_string(e->cmd, NULL);
+	if (pr->status != CMD_PARSE_SUCCESS)
+		fatalx("bad easy-motion preset command: %s (%s)", e->cmd,
+		    pr->error);
+	key_bindings_add(e->table, e->key, e->note, 0, pr->cmdlist);
+	kt = key_bindings_get_table(e->table, 0);
+	if (kt != NULL &&
+	    (bd = key_bindings_get(kt, e->key & ~KEYC_MASK_FLAGS)) != NULL)
+		bd->flags |= KEY_BINDING_PRESET;
+}
+
+static void
+key_bindings_preset_reset(const struct easy_motion_preset_entry *e)
+{
+	struct key_table	*kt;
+	struct key_binding	*bd;
+
+	kt = key_bindings_get_table(e->table, 0);
+	if (kt == NULL)
+		return;
+	bd = key_bindings_get(kt, e->key & ~KEYC_MASK_FLAGS);
+	if (bd == NULL || (~bd->flags & KEY_BINDING_PRESET))
+		return;
+	key_bindings_reset(e->table, e->key);
+}
+
+void
+key_bindings_apply_easy_motion_preset(int preset)
+{
+	static int	current_preset = EASY_MOTION_PRESET_OFF;
+	u_int		i;
+
+	if (preset == current_preset)
+		return;
+
+	for (i = 0; i < nitems(easy_motion_preset_table); i++) {
+		if ((int)easy_motion_preset_table[i].preset == current_preset)
+			key_bindings_preset_reset(&easy_motion_preset_table[i]);
+	}
+
+	current_preset = preset;
+	for (i = 0; i < nitems(easy_motion_preset_table); i++) {
+		if ((int)easy_motion_preset_table[i].preset == preset)
+			key_bindings_preset_bind(&easy_motion_preset_table[i]);
+	}
+}
+
 static enum cmd_retval
 key_bindings_read_only(struct cmdq_item *item, __unused void *data)
 {

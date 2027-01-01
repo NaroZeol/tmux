@@ -1842,6 +1842,7 @@ server_client_key_callback(struct cmdq_item *item, void *data)
 	uint64_t			 flags, prefix_delay;
 	struct cmd_find_state		 fs;
 	key_code			 key0, prefix, prefix2;
+	const char			*kt;
 
 	if (ec != NULL)
 		c = ec;
@@ -1949,9 +1950,12 @@ server_client_key_callback(struct cmdq_item *item, void *data)
 	if (server_client_is_default_key_table(c, c->keytable) &&
 	    wp != NULL &&
 	    (wme = TAILQ_FIRST(&wp->modes)) != NULL &&
-	    wme->mode->key_table != NULL)
-		table = key_bindings_get_table(wme->mode->key_table(wme), 1);
-	else
+	    wme->mode->key_table != NULL) {
+		kt = wme->mode->key_table(wme);
+		if (kt == NULL)
+			goto forward_key;
+		table = key_bindings_get_table(kt, 1);
+	} else
 		table = c->keytable;
 	first = table;
 
@@ -2093,7 +2097,11 @@ try_again:
 	}
 
 forward_key:
-	if (c->flags & CLIENT_READONLY)
+	if ((c->flags & CLIENT_READONLY) &&
+	    (wp == NULL ||
+	    (wme = TAILQ_FIRST(&wp->modes)) == NULL ||
+	    wme->mode->key == NULL ||
+	    (~wme->mode->flags & WINDOW_MODE_KEY_READONLY)))
 		goto out;
 	if (server_client_handle_dead_key(wp, key))
 		goto out;

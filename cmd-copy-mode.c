@@ -31,8 +31,8 @@ const struct cmd_entry cmd_copy_mode_entry = {
 	.description = "Enter copy mode.",
 	.alias = NULL,
 
-	.args = { "dekHMqSs:t:u", 0, 0, NULL },
-	.usage = "[-dekHMqSu] [-s src-pane] " CMD_TARGET_PANE_USAGE,
+	.args = { "deEkHMqSs:t:u", 0, 0, NULL },
+	.usage = "[-deEkHMqSu] [-s src-pane] " CMD_TARGET_PANE_USAGE,
 
 	.source =  { 's', CMD_FIND_PANE, 0 },
 	.target = { 't', CMD_FIND_PANE, 0 },
@@ -102,6 +102,12 @@ cmd_copy_mode_exec(struct cmd *self, struct cmdq_item *item)
 	if (event != NULL && KEYC_IS_MOUSE(event->key))
 		line_numbers = 0;
 	r = window_pane_set_mode(wp, swp, &window_copy_mode, item, NULL, args);
+	if (args_has(args, 'E')) {
+		if (r == 0)
+			window_copy_set_line_numbers(wp, line_numbers);
+		window_copy_start_easy_motion(wp, c, r == 0);
+		return (CMD_RETURN_NORMAL);
+	}
 	if (r == -1)
 		return (CMD_RETURN_NORMAL);
 	window_copy_set_line_numbers(wp, line_numbers);

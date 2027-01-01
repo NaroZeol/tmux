@@ -1307,6 +1307,8 @@ struct window_mode {
 #define WINDOW_MODE_NO_STACK 0x2
 #define WINDOW_MODE_FILL_WINDOW 0x4
 #define WINDOW_MODE_HIDE_SCROLLBARS 0x8
+#define WINDOW_MODE_KEY_NOCLIENT 0x10
+#define WINDOW_MODE_KEY_READONLY 0x20
 
 	struct screen	*(*init)(struct window_mode_entry *,
 			     struct cmdq_item *, struct cmd_find_state *,
@@ -2624,6 +2626,7 @@ struct key_binding {
 
 	int			 flags;
 #define KEY_BINDING_REPEAT 0x1
+#define KEY_BINDING_PRESET 0x2
 
 	RB_ENTRY(key_binding)	 entry;
 };
@@ -3475,6 +3478,7 @@ void	 key_bindings_reset(const char *, key_code);
 void	 key_bindings_remove_table(const char *);
 void	 key_bindings_reset_table(const char *);
 void	 key_bindings_init(void);
+void	 key_bindings_apply_easy_motion_preset(int);
 int	 key_bindings_has_repeat(struct key_binding **, u_int);
 struct cmdq_item *key_bindings_dispatch(struct key_binding *,
 	     struct cmdq_item *, struct client *, struct key_event *,
@@ -4287,6 +4291,71 @@ extern const struct window_mode window_panes_mode;
 /* window-client.c */
 extern const struct window_mode window_client_mode;
 
+/* window-copy-em.c */
+struct window_copy_em;
+
+enum window_copy_em_cell_kind {
+	WINDOW_COPY_EM_CELL_NONE = 0,
+	WINDOW_COPY_EM_CELL_MATCH,
+	WINDOW_COPY_EM_CELL_DIRECT,
+	WINDOW_COPY_EM_CELL_FIRST,
+	WINDOW_COPY_EM_CELL_SECOND,
+};
+
+struct window_copy_em_cell {
+	u_char			kind;
+	struct utf8_data	label;
+};
+
+struct window_copy_em_styles {
+	struct grid_cell	dim;
+	struct grid_cell	direct;
+	struct grid_cell	first;
+	struct grid_cell	second;
+	struct grid_cell	match;
+};
+
+enum window_copy_em_action {
+	WINDOW_COPY_EM_NONE = 0,
+	WINDOW_COPY_EM_REDRAW,
+	WINDOW_COPY_EM_JUMP,
+	WINDOW_COPY_EM_CANCEL,
+};
+
+struct window_copy_em_result {
+	enum window_copy_em_action	action;
+	u_int				tx;
+	u_int				ty;
+	int				auto_select;
+};
+
+struct window_copy_em_view {
+	struct grid	*gd;
+	u_int		 base_y;
+	u_int		 sy;
+	u_int		 cx;
+	u_int		 cy;
+	struct options	*oo;
+};
+
+void		 window_copy_em_free(struct window_copy_em *);
+void		 window_copy_em_clear(struct window_copy_em **,
+		     struct client *);
+int		 window_copy_em_is_active(const struct window_copy_em *);
+int		 window_copy_em_has_overlay(const struct window_copy_em *);
+u_int		 window_copy_em_target_count(const struct window_copy_em *);
+const struct window_copy_em_cell *window_copy_em_cell_at(
+		     const struct window_copy_em *, u_int, u_int);
+void		 window_copy_em_load_styles(struct window_copy_em_styles *,
+		     struct options *, struct format_tree *);
+struct window_copy_em_result window_copy_em_start(struct window_copy_em **,
+		     const struct window_copy_em_view *, struct client *,
+		     const char *, const char *, int, int);
+struct window_copy_em_result window_copy_em_handle_key(
+		     struct window_copy_em **,
+		     const struct window_copy_em_view *, struct client *,
+		     key_code);
+
 /* window-copy.c */
 extern const struct window_mode window_copy_mode;
 extern const struct window_mode window_view_mode;
@@ -4304,6 +4373,8 @@ int		 window_copy_get_current_offset(struct window_pane *, u_int *,
 		     u_int *);
 char		*window_copy_get_hyperlink(struct window_pane *, u_int, u_int);
 void		 window_copy_set_line_numbers(struct window_pane *, int);
+void		 window_copy_start_easy_motion(struct window_pane *,
+		     struct client *, int);
 
 /* window-customize.c */
 extern const struct window_mode window_customize_mode;

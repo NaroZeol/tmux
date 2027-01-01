@@ -73,6 +73,7 @@ cmd_send_keys_inject_key(struct cmdq_item *item, struct cmdq_item *after,
 	struct key_binding		*bd;
 	struct key_event		*event;
 	struct cmdq_item		*new_after = after;
+	const char			*kt;
 
 	if (args_has(args, 'K')) {
 		if (tc == NULL)
@@ -94,12 +95,13 @@ cmd_send_keys_inject_key(struct cmdq_item *item, struct cmdq_item *after,
 	}
 
 	wme = TAILQ_FIRST(&wp->modes);
-	if (wme == NULL || wme->mode->key_table == NULL) {
+	if (wme == NULL || wme->mode->key_table == NULL ||
+	    (kt = wme->mode->key_table(wme)) == NULL) {
 		if (window_pane_key(wp, tc, s, wl, key, NULL) != 0)
 			return (NULL);
 		return (item);
 	}
-	table = key_bindings_get_table(wme->mode->key_table(wme), 1);
+	table = key_bindings_get_table(kt, 1);
 
 	bd = key_bindings_get(table, key & ~KEYC_MASK_FLAGS);
 	if (bd != NULL) {

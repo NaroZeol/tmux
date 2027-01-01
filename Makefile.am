@@ -231,6 +231,7 @@ dist_tmux_SOURCES = \
 	window-buffer.c \
 	window-client.c \
 	window-clock.c \
+	window-copy-em.c \
 	window-copy.c \
 	window-customize.c \
 	window-panes.c \
