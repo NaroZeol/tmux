@@ -1,3 +1,12 @@
+# NaroZeol's tmux Fork
+
+Personal fork of [tmux/tmux](https://github.com/tmux/tmux) with opt-in enhancements. Default behavior remains identical to upstream when unconfigured.
+
+- [Native copy-mode EasyMotion](../docs/easy-motion.md) — zero-latency in-memory jumping, immune to continuously scrolling output
+- [Pre-built Releases](https://github.com/NaroZeol/tmux/releases) — static Linux (`x86_64` / `aarch64`) and portable macOS (`aarch64` / `x86_64`) packages
+
+---
+
 # Welcome to tmux!
 
 tmux is a terminal multiplexer: it enables a number of terminals to be created,
