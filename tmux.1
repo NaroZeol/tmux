@@ -2132,6 +2132,81 @@ Moves the cursor to the vertical centre of the pane.
 .Xc
 Moves the cursor to the horizontal centre of the pane.
 .It Xo
+.Ic easy\-motion
+.Op Fl qs
+.Op Ar motion Op Ar argument
+.Xc
+Activate native easy\-motion jumping on the visible copy mode viewport.
+If
+.Ar motion
+is omitted or
+.Ql menu ,
+enters an interactive motion selector supporting
+.Ql w ,
+.Ql W ,
+.Ql b ,
+.Ql B ,
+.Ql e ,
+.Ql E ,
+.Ql ge ,
+.Ql gE ,
+.Ql j ,
+.Ql J ,
+.Ql k ,
+.Ql K ,
+.Ql f ,
+.Ql F ,
+.Ql t ,
+.Ql T ,
+.Ql s
+(bidirectional
+.Ql bd\-f ) ,
+.Ql S
+(bidirectional
+.Ql bd\-f2 ) ,
+.Ql c ,
+and
+.Ql /
+(incremental
+.Ql flash ) .
+If
+.Ar motion
+is
+.Ql flash ,
+starts incremental smartcase search with conflict\-free jump labels.
+Supported motions include
+.Ql w ,
+.Ql W ,
+.Ql b ,
+.Ql B ,
+.Ql e ,
+.Ql E ,
+.Ql ge ,
+.Ql gE ,
+.Ql j ,
+.Ql J ,
+.Ql k ,
+.Ql K ,
+.Ql f ,
+.Ql F ,
+.Ql t ,
+.Ql T ,
+.Ql f2 ,
+.Ql F2 ,
+.Ql c ,
+and bidirectional
+.Ql bd\-*
+variants.
+For character motions,
+.Ar argument
+may be given or typed interactively.
+With
+.Fl s ,
+begin a selection at the target if none is active.
+With
+.Fl q ,
+exit copy mode if cancelled or if no targets match.
+.It Xo
 .Ic end\\-of\-line
 (vi: $)
 (emacs: C\-e)
@@ -2760,11 +2835,16 @@ The synopsis for the
 command is:
 .Bl -tag -width Ds
 .It Xo Ic copy\-mode
-.Op Fl dekHMqSu
+.Op Fl deEkHMqSu
 .Op Fl s Ar src\-pane
 .Op Fl t Ar target\-pane
 .Xc
 Enter copy mode.
+.Pp
+.Fl E
+enters copy mode (if not already active) and starts the native easy\-motion
+motion selector; cancelling returns to normal mode if copy mode was entered by
+this command.
 .Pp
 .Fl u
 enters copy mode and scrolls one page up and
@@ -5188,6 +5268,37 @@ or a derivative of them.
 .Op Cm on | off
 .Xc
 Disable output backoff for slow clients.
+.It Xo Ic easy\-motion\-preset
+.Op Cm off | space | flash
+.Xc
+Configure a built\-in key binding preset for native easy\-motion without extra
+key tables.
+When
+.Cm off
+(the default), all key bindings remain identical to standard
+.Nm .
+.Cm space
+binds
+.Ql Space
+in the prefix table to
+.Ic copy\-mode Fl E ,
+.Ql Space
+in
+.Ql copy\-mode\-vi
+to
+.Ic send\-keys Fl X Cm easy\-motion ,
+and
+.Ql M\-Space
+in
+.Ql copy\-mode .
+.Cm flash
+binds
+.Ql Space
+in the prefix table and
+.Ql s
+in copy mode to incremental flash search.
+User bindings added after enabling a preset are preserved when switching or
+disabling the preset.
 .It Ic escape\-time Ar time
 Set the time in milliseconds for which
 .Nm
@@ -6284,6 +6395,49 @@ section.
 .Pp
 .It Ic copy\-mode\-current\-line\-style Ar style
 Set the style of the line containing the cursor in copy mode.
+For how to specify
+.Ar style ,
+see the
+.Sx STYLES
+section.
+.Pp
+.It Ic copy\-mode\-easy\-motion\-dim\-style Ar style
+Set the style of dimmed text while easy\-motion is active in copy mode.
+For how to specify
+.Ar style ,
+see the
+.Sx STYLES
+section.
+.Pp
+.It Ic copy\-mode\-easy\-motion\-first\-style Ar style
+Set the style of the first key of grouped labels during easy\-motion in copy mode.
+For how to specify
+.Ar style ,
+see the
+.Sx STYLES
+section.
+.Pp
+.It Ic copy\-mode\-easy\-motion\-keys Ar string
+Set the target label keys used by easy\-motion in copy mode.
+.Pp
+.It Ic copy\-mode\-easy\-motion\-match\-style Ar style
+Set the style of matched query text during incremental easy\-motion in copy mode.
+For how to specify
+.Ar style ,
+see the
+.Sx STYLES
+section.
+.Pp
+.It Ic copy\-mode\-easy\-motion\-second\-style Ar style
+Set the style of the second preview key of grouped labels during easy\-motion in copy mode.
+For how to specify
+.Ar style ,
+see the
+.Sx STYLES
+section.
+.Pp
+.It Ic copy\-mode\-easy\-motion\-style Ar style
+Set the style of direct single\-key target labels during easy\-motion in copy mode.
 For how to specify
 .Ar style ,
 see the
@@ -7846,6 +8000,8 @@ The following variables are available, where appropriate:
 .It Li "copy_cursor_word" Ta "" Ta "Word under cursor in copy mode"
 .It Li "copy_cursor_x" Ta "" Ta "Cursor X position in copy mode"
 .It Li "copy_cursor_y" Ta "" Ta "Cursor Y position in copy mode"
+.It Li "copy_easy_motion" Ta "" Ta "1 if easy-motion is active in copy mode"
+.It Li "copy_easy_motion_targets" Ta "" Ta "Number of active easy-motion targets"
 .It Li "copy_line_numbers" Ta "" Ta "1 if line numbers are enabled in copy mode"
 .It Li "copy_position" Ta "" Ta "Position shown in the copy mode indicator"
 .It Li "copy_position_limit" Ta "" Ta "Limit shown in the copy mode indicator"

@@ -29,6 +29,9 @@
 struct window_copy_mode_data;
 
 static const char *window_copy_key_table(struct window_mode_entry *);
+static void	window_copy_key(struct window_mode_entry *, struct client *,
+		    struct session *, struct winlink *, key_code,
+		    struct mouse_event *);
 static void	window_copy_command(struct window_mode_entry *, struct client *,
 		    struct session *, struct winlink *, struct args *,
 		    struct mouse_event *);
@@ -198,11 +201,13 @@ static u_int	window_copy_search_mark_match(struct window_copy_mode_data *,
 
 const struct window_mode window_copy_mode = {
 	.name = "copy-mode",
+	.flags = WINDOW_MODE_KEY_NOCLIENT|WINDOW_MODE_KEY_READONLY,
 
 	.init = window_copy_init,
 	.free = window_copy_free,
 	.resize = window_copy_resize,
 	.style_changed = window_copy_style_changed,
+	.key = window_copy_key,
 	.key_table = window_copy_key_table,
 	.command = window_copy_command,
 	.formats = window_copy_formats,
@@ -211,11 +216,13 @@ const struct window_mode window_copy_mode = {
 
 const struct window_mode window_view_mode = {
 	.name = "view-mode",
+	.flags = WINDOW_MODE_KEY_NOCLIENT|WINDOW_MODE_KEY_READONLY,
 
 	.init = window_copy_view_init,
 	.free = window_copy_free,
 	.resize = window_copy_resize,
 	.style_changed = window_copy_style_changed,
+	.key = window_copy_key,
 	.key_table = window_copy_key_table,
 	.command = window_copy_command,
 	.formats = window_copy_formats,
@@ -269,6 +276,9 @@ struct window_copy_cmd_state {
 	struct session			*s;
 	struct winlink			*wl;
 };
+
+static enum window_copy_cmd_action window_copy_cmd_easy_motion(
+		    struct window_copy_cmd_state *);
 
 /*
  * Copy mode's visible screen (the "screen" field) is filled from one of two
@@ -396,6 +406,8 @@ struct window_copy_mode_data {
 	struct event	 refresh_timer;
 #define WINDOW_COPY_REFRESH_INTERVAL 50000
 	int		 refresh_active;
+
+	struct window_copy_em *em;
 };
 
 static void
@@ -735,6 +747,7 @@ window_copy_free(struct window_mode_entry *wme)
 	free(data->searchpos);
 	free(data->searchstr);
 	free(data->jumpchar);
+	window_copy_em_free(data->em);
 
 	if (data->ictx != NULL)
 		input_free(data->ictx);
@@ -1198,6 +1211,10 @@ window_copy_formats(struct window_mode_entry *wme, struct format_tree *ft)
 
 	format_add(ft, "copy_cursor_x", "%d", data->cx);
 	format_add(ft, "copy_cursor_y", "%d", data->cy);
+	format_add(ft, "copy_easy_motion", "%d",
+	    window_copy_em_is_active(data->em));
+	format_add(ft, "copy_easy_motion_targets", "%u",
+	    window_copy_em_target_count(data->em));
 
 	if (data->screen.sel != NULL) {
 		format_add(ft, "selection_start_x", "%d", data->selx);
@@ -1269,6 +1286,7 @@ window_copy_size_changed(struct window_mode_entry *wme)
 	window_copy_clear_marks(wme);
 	data->searchindex = searchindex;
 	window_copy_clear_selection(wme);
+	window_copy_em_clear(&data->em, NULL);
 	window_copy_update_view(wme);
 
 	if (search && !data->timeout)
@@ -1325,8 +1343,11 @@ window_copy_resize(struct window_mode_entry *wme, u_int sx, u_int sy)
 static const char *
 window_copy_key_table(struct window_mode_entry *wme)
 {
-	struct window_pane	*wp = wme->wp;
+	struct window_pane		*wp = wme->wp;
+	struct window_copy_mode_data	*data = wme->data;
 
+	if (data != NULL && window_copy_em_is_active(data->em))
+		return (NULL);
 	if (options_get_number(wp->window->options, "mode-keys") == MODEKEY_VI)
 		return ("copy-mode-vi");
 	return ("copy-mode");
@@ -3441,7 +3462,8 @@ window_copy_refresh_timer(__unused int fd, __unused short events, void *arg)
 	 * move; only follow new output if the cursor is still at the bottom.
 	 */
 	if ((wp->flags & PANE_UNSEENCHANGES) && data->screen.sel == NULL &&
-	    data->cursordrag == CURSORDRAG_NONE) {
+	    data->cursordrag == CURSORDRAG_NONE &&
+	    !window_copy_em_is_active(data->em)) {
 		follow = (data->oy == 0 &&
 		    data->cy == screen_size_y(&data->screen) - 1);
 
@@ -3815,6 +3837,12 @@ static const struct {
 	  .flags = WINDOW_COPY_CMD_FLAG_READONLY,
 	  .clear = WINDOW_COPY_CMD_CLEAR_EMACS_ONLY,
 	  .f = window_copy_cmd_centre_horizontal,
+	},
+	{ .command = "easy-motion",
+	  .args = { "qs", 0, 2, NULL },
+	  .flags = WINDOW_COPY_CMD_FLAG_READONLY,
+	  .clear = WINDOW_COPY_CMD_CLEAR_NEVER,
+	  .f = window_copy_cmd_easy_motion
 	},
 	{ .command = "end-of-line",
 	  .args = { "", 0, 0, NULL },
@@ -5734,16 +5762,39 @@ static void
 window_copy_write_one(struct window_mode_entry *wme,
     struct screen_write_ctx *ctx, u_int px, u_int py, u_int fy, u_int nx,
     const struct grid_cell *mgc, const struct grid_cell *cgc,
-    const struct grid_cell *mkgc, const struct grid_cell *clgc)
+    const struct grid_cell *mkgc, const struct grid_cell *clgc,
+    const struct window_copy_em_styles *ems)
 {
-	struct window_copy_mode_data	*data = wme->data;
-	struct grid			*gd = data->backing->grid;
-	struct grid_cell		 gc;
-	u_int				 fx, end = data->ox + nx, x, i, width;
+	struct window_copy_mode_data		*data = wme->data;
+	struct grid				*gd = data->backing->grid;
+	struct grid_cell			 gc, lgc;
+	const struct window_copy_em_cell	*ec;
+	u_int					 fx, end = data->ox + nx, x, i;
+	u_int					 width;
 
 	screen_write_cursormove(ctx, px, py, 0);
 	for (fx = data->ox; fx < end; fx++) {
 		x = px + fx - data->ox;
+		ec = (ems != NULL) ?
+		    window_copy_em_cell_at(data->em, fx, py) : NULL;
+
+		if (ec != NULL &&
+		    (ec->kind == WINDOW_COPY_EM_CELL_DIRECT ||
+		    ec->kind == WINDOW_COPY_EM_CELL_FIRST ||
+		    ec->kind == WINDOW_COPY_EM_CELL_SECOND)) {
+			if (ec->kind == WINDOW_COPY_EM_CELL_DIRECT)
+				memcpy(&lgc, &ems->direct, sizeof lgc);
+			else if (ec->kind == WINDOW_COPY_EM_CELL_FIRST)
+				memcpy(&lgc, &ems->first, sizeof lgc);
+			else
+				memcpy(&lgc, &ems->second, sizeof lgc);
+			utf8_copy(&lgc.data, &ec->label);
+			lgc.flags |= GRID_FLAG_NOPALETTE;
+			screen_write_cursormove(ctx, x, py, 0);
+			screen_write_cell(ctx, &lgc);
+			continue;
+		}
+
 		grid_get_cell(gd, fx, fy, &gc);
 		if (fx + gc.data.width <= end) {
 #ifdef ENABLE_IMAGES
@@ -5755,8 +5806,24 @@ window_copy_write_one(struct window_mode_entry *wme,
 				continue;
 			}
 #endif
-			window_copy_update_style(wme, fx, fy, &gc, mgc, cgc,
-			    mkgc, clgc);
+			if (ems != NULL) {
+				if (ec != NULL &&
+				    ec->kind == WINDOW_COPY_EM_CELL_MATCH) {
+					gc.fg = ems->match.fg;
+					gc.bg = ems->match.bg;
+					gc.attr = ems->match.attr;
+				} else {
+					if (ems->dim.fg != 8)
+						gc.fg = ems->dim.fg;
+					if (ems->dim.bg != 8)
+						gc.bg = ems->dim.bg;
+					gc.attr = ems->dim.attr;
+				}
+				gc.flags |= GRID_FLAG_NOPALETTE;
+			} else {
+				window_copy_update_style(wme, fx, fy, &gc, mgc,
+				    cgc, mkgc, clgc);
+			}
 			if (gc.flags & GRID_FLAG_PADDING) {
 				if (ctx->s->cy == py && ctx->s->cx <= x) {
 					gc.flags &= ~GRID_FLAG_PADDING;
@@ -5770,8 +5837,12 @@ window_copy_write_one(struct window_mode_entry *wme,
 					screen_write_putc(ctx, &gc, ' ');
 			} else
 				screen_write_cell(ctx, &gc);
-		} else
-			screen_write_putc(ctx, &grid_default_cell, ' ');
+		} else {
+			if (ems != NULL)
+				screen_write_putc(ctx, &ems->dim, ' ');
+			else
+				screen_write_putc(ctx, &grid_default_cell, ' ');
+		}
 	}
 }
 
@@ -5979,8 +6050,9 @@ window_copy_get_current_offset(struct window_pane *wp, u_int *offset,
 }
 
 static void
-window_copy_write_line(struct window_mode_entry *wme,
-    struct screen_write_ctx *ctx, u_int py)
+window_copy_write_line1(struct window_mode_entry *wme,
+    struct screen_write_ctx *ctx, u_int py,
+    const struct window_copy_em_styles *ems)
 {
 	struct window_pane		*wp = wme->wp;
 	struct window_copy_mode_data	*data = wme->data;
@@ -5988,6 +6060,7 @@ window_copy_write_line(struct window_mode_entry *wme,
 	struct options			*oo = wp->window->options;
 	struct grid_cell		 gc, mgc, cgc, mkgc, clgc, ln_gc;
 	struct grid_cell		 cur_ln_gc;
+	struct window_copy_em_styles	 local_ems;
 	u_int				 sx = screen_size_x(s);
 	u_int				 hsize = screen_hsize(data->backing);
 	u_int				 width = data->line_width;
@@ -6041,8 +6114,12 @@ window_copy_write_line(struct window_mode_entry *wme,
 		    "%*u ", (int)width - 1, line_number);
 	}
 
+	if (ems == NULL && window_copy_em_has_overlay(data->em)) {
+		window_copy_em_load_styles(&local_ems, oo, ft);
+		ems = &local_ems;
+	}
 	window_copy_write_one(wme, ctx, width, py, hsize - data->oy + py,
-	    content_sx, &mgc, &cgc, &mkgc, &clgc);
+	    content_sx, &mgc, &cgc, &mkgc, &clgc, ems);
 
 #ifdef ENABLE_IMAGES
 	image_grid_free_line(s->grid, &s->grid->linedata[s->grid->hsize + py]);
@@ -6079,13 +6156,31 @@ window_copy_write_line(struct window_mode_entry *wme,
 }
 
 static void
+window_copy_write_line(struct window_mode_entry *wme,
+    struct screen_write_ctx *ctx, u_int py)
+{
+	window_copy_write_line1(wme, ctx, py, NULL);
+}
+
+static void
 window_copy_write_lines(struct window_mode_entry *wme,
     struct screen_write_ctx *ctx, u_int py, u_int ny)
 {
-	u_int	yy;
+	struct window_copy_mode_data		*data = wme->data;
+	struct window_copy_em_styles		 ems;
+	const struct window_copy_em_styles	*emsp = NULL;
+	struct format_tree			*ft;
+	u_int					 yy;
+
+	if (window_copy_em_has_overlay(data->em)) {
+		ft = format_create_defaults(NULL, NULL, NULL, NULL, wme->wp);
+		window_copy_em_load_styles(&ems, wme->wp->window->options, ft);
+		format_free(ft);
+		emsp = &ems;
+	}
 
 	for (yy = py; yy < py + ny; yy++)
-		window_copy_write_line(wme, ctx, yy);
+		window_copy_write_line1(wme, ctx, yy, emsp);
 }
 
 static void
@@ -8009,4 +8104,113 @@ window_copy_acquire_cursor_down(struct window_mode_entry *wme, u_int hsize,
 		window_copy_update_cursor(wme, px, cy, 0);
 	if (window_copy_update_selection(wme, 1, no_reset))
 		window_copy_redraw_lines(wme, oldy, nd);
+}
+
+static void
+window_copy_em_view_init(struct window_mode_entry *wme,
+    struct window_copy_em_view *view)
+{
+	struct window_copy_mode_data	*data = wme->data;
+	struct grid			*gd = data->backing->grid;
+
+	view->gd = gd;
+	view->base_y = (gd->hsize >= data->oy) ? gd->hsize - data->oy : 0;
+	view->sy = screen_size_y(&data->screen);
+	view->cx = data->cx;
+	view->cy = data->cy;
+	view->oo = wme->wp->window->options;
+}
+
+static enum window_copy_cmd_action
+window_copy_em_apply_result(struct window_mode_entry *wme,
+    struct window_copy_em_result r)
+{
+	struct window_copy_mode_data	*data = wme->data;
+
+	switch (r.action) {
+	case WINDOW_COPY_EM_NONE:
+		return (WINDOW_COPY_CMD_NOTHING);
+	case WINDOW_COPY_EM_REDRAW:
+		return (WINDOW_COPY_CMD_REDRAW);
+	case WINDOW_COPY_EM_CANCEL:
+		return (WINDOW_COPY_CMD_CANCEL);
+	case WINDOW_COPY_EM_JUMP:
+		data->cx = r.tx;
+		data->cy = r.ty;
+		data->lastcx = r.tx;
+		data->lastsx = window_copy_cursor_limit(wme,
+		    screen_hsize(data->backing) + r.ty - data->oy, 0);
+		if (r.auto_select && data->screen.sel == NULL) {
+			data->lineflag = LINE_SEL_NONE;
+			data->selflag = SEL_CHAR;
+			window_copy_start_selection(wme);
+		} else
+			window_copy_update_selection(wme, 1, 0);
+		return (WINDOW_COPY_CMD_REDRAW);
+	}
+	return (WINDOW_COPY_CMD_NOTHING);
+}
+
+static enum window_copy_cmd_action
+window_copy_cmd_easy_motion(struct window_copy_cmd_state *cs)
+{
+	struct window_mode_entry	*wme = cs->wme;
+	struct window_copy_mode_data	*data = wme->data;
+	struct window_copy_em_view	 view;
+	struct window_copy_em_result	 r;
+	u_int				 count = args_count(cs->wargs);
+	const char			*mname = (count >= 1) ?
+					    args_string(cs->wargs, 0) : NULL;
+	const char			*arg = (count >= 2) ?
+					    args_string(cs->wargs, 1) : NULL;
+
+	window_copy_em_view_init(wme, &view);
+	r = window_copy_em_start(&data->em, &view, cs->c, mname, arg,
+	    args_has(cs->wargs, 's'), args_has(cs->wargs, 'q'));
+	return (window_copy_em_apply_result(wme, r));
+}
+
+void
+window_copy_start_easy_motion(struct window_pane *wp, struct client *c,
+    int cancel_on_abort)
+{
+	struct window_mode_entry	*wme = TAILQ_FIRST(&wp->modes);
+	struct window_copy_mode_data	*data;
+	struct window_copy_em_view	 view;
+	struct window_copy_em_result	 r;
+	enum window_copy_cmd_action	 act;
+
+	if (wme == NULL ||
+	    (wme->mode != &window_copy_mode && wme->mode != &window_view_mode))
+		return;
+	data = wme->data;
+	window_copy_em_view_init(wme, &view);
+	r = window_copy_em_start(&data->em, &view, c, NULL, NULL, 0,
+	    cancel_on_abort);
+	act = window_copy_em_apply_result(wme, r);
+	if (act == WINDOW_COPY_CMD_CANCEL)
+		window_pane_reset_mode(wp);
+	else if (act == WINDOW_COPY_CMD_REDRAW)
+		window_copy_redraw_screen(wme);
+}
+
+static void
+window_copy_key(struct window_mode_entry *wme, struct client *c,
+    __unused struct session *s, __unused struct winlink *wl, key_code key,
+    __unused struct mouse_event *m)
+{
+	struct window_copy_mode_data	*data = wme->data;
+	struct window_copy_em_view	 view;
+	struct window_copy_em_result	 r;
+	enum window_copy_cmd_action	 act;
+
+	if (!window_copy_em_is_active(data->em))
+		return;
+	window_copy_em_view_init(wme, &view);
+	r = window_copy_em_handle_key(&data->em, &view, c, key);
+	act = window_copy_em_apply_result(wme, r);
+	if (act == WINDOW_COPY_CMD_CANCEL)
+		window_pane_reset_mode(wme->wp);
+	else if (act == WINDOW_COPY_CMD_REDRAW)
+		window_copy_redraw_screen(wme);
 }
