@@ -1,0 +1,281 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '*-fork*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v3.9-rc2-fork.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build static tmux in Alpine
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src alpine:3.21 sh -exc '
+            apk add --no-cache \
+              autoconf \
+              automake \
+              bison \
+              build-base \
+              coreutils \
+              gawk \
+              libevent-dev \
+              libevent-static \
+              ncurses-dev \
+              ncurses-static \
+              pkgconf
+            sh autogen.sh
+            ./configure --enable-static --disable-debug --prefix=/usr/local
+            make -j"$(nproc)"
+            make DESTDIR=/src/stage install
+          '
+          file ./tmux
+          ./tmux -V
+          if ldd ./tmux 2>&1 | grep -q "=>"; then
+            echo "Expected fully static Linux binary" >&2
+            ldd ./tmux
+            exit 1
+          fi
+
+      - name: Verify easy-motion and core regress tests on host
+        run: |
+          cd regress
+          EDITOR= VISUAL= sh check-names.sh
+          EDITOR= VISUAL= sh format-variables.sh
+          EDITOR= VISUAL= sh list-keys-sort-name.sh
+          EDITOR= VISUAL= sh copy-mode-easy-motion.sh
+
+      - name: Package tarball
+        run: |
+          tar -C stage/usr/local -czf "tmux-linux-${{ matrix.arch }}.tar.gz" bin share
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmux-linux-${{ matrix.arch }}
+          path: tmux-linux-${{ matrix.arch }}.tar.gz
+
+  publish-linux:
+    name: Publish Linux Release
+    needs: [build-linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: tmux-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish Linux assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [ -z "$TAG" ]; then
+            echo "No release tag specified" >&2
+            exit 1
+          fi
+          gh release download "$TAG" -p 'SHA256SUMS.txt' -D dist --clobber 2>/dev/null || true
+          touch dist/SHA256SUMS.txt
+          grep -v 'tmux-linux-' dist/SHA256SUMS.txt > dist/SHA256SUMS.tmp || true
+          (cd dist && sha256sum tmux-linux-*.tar.gz) >> dist/SHA256SUMS.tmp
+          LC_ALL=C sort -k2 dist/SHA256SUMS.tmp > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/tmux-linux-*.tar.gz dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/tmux-linux-*.tar.gz dist/SHA256SUMS.txt \
+              --title "tmux $TAG" \
+              --generate-notes
+          fi
+
+  build-macos:
+    name: Build macOS (x86_64 + aarch64)
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          brew install \
+            autoconf \
+            automake \
+            bison \
+            make \
+            pkg-config
+
+      - name: Build static libevent and utf8proc (x86_64 & arm64)
+        run: |
+          set -euo pipefail
+          DEPS="$RUNNER_TEMP/deps"
+          mkdir -p "$DEPS/src"
+          NCPU="$(sysctl -n hw.ncpu)"
+
+          curl -fsSL https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz \
+            | tar -xz -C "$DEPS/src"
+          AUTOMAKE_DIR="$(echo "$(brew --prefix automake)"/share/automake-*)"
+          cp "$AUTOMAKE_DIR/config.sub" "$AUTOMAKE_DIR/config.guess" "$DEPS/src/libevent-2.1.12-stable/"
+
+          curl -fsSL https://github.com/JuliaStrings/utf8proc/archive/refs/tags/v2.10.0.tar.gz \
+            | tar -xz -C "$DEPS/src"
+
+          for arch in x86_64 arm64; do
+            mkdir -p "$DEPS/$arch/include" "$DEPS/$arch/lib" "$DEPS/build-libevent-$arch"
+
+            HOST_FLAG=""
+            if [ "$arch" = "arm64" ]; then
+              HOST_FLAG="--host=aarch64-apple-darwin"
+            fi
+
+            (
+              cd "$DEPS/build-libevent-$arch"
+              CC="clang -arch $arch -mmacosx-version-min=13.0" \
+                "$DEPS/src/libevent-2.1.12-stable/configure" \
+                  $HOST_FLAG \
+                  --prefix="$DEPS/$arch" \
+                  --disable-shared \
+                  --enable-static \
+                  --disable-openssl \
+                  --disable-samples \
+                  --disable-libevent-regress \
+                  --disable-debug-mode
+              gmake -j"$NCPU"
+              gmake install
+            )
+
+            (
+              cd "$DEPS/src/utf8proc-2.10.0"
+              clang -arch "$arch" -mmacosx-version-min=13.0 -O2 -DUTF8PROC_STATIC -c utf8proc.c -o "$DEPS/utf8proc-$arch.o"
+              ar rcs "$DEPS/$arch/lib/libutf8proc.a" "$DEPS/utf8proc-$arch.o"
+              cp utf8proc.h "$DEPS/$arch/include/"
+            )
+          done
+
+      - name: Build, test, and package macOS x86_64 and aarch64
+        run: |
+          set -euo pipefail
+          DEPS="$RUNNER_TEMP/deps"
+          BISON_PREFIX="$(brew --prefix bison)"
+          export PATH="$BISON_PREFIX/bin:$PATH"
+          NCPU="$(sysctl -n hw.ncpu)"
+
+          sh autogen.sh
+
+          for pair in "x86_64:x86_64" "arm64:aarch64"; do
+            arch="${pair%%:*}"
+            out_arch="${pair##*:}"
+            build_dir="$RUNNER_TEMP/build-tmux-$arch"
+            stage_dir="$RUNNER_TEMP/stage-tmux-$arch"
+            rm -rf "$build_dir" "$stage_dir"
+            mkdir -p "$build_dir"
+
+            HOST_FLAG=""
+            if [ "$arch" = "arm64" ]; then
+              HOST_FLAG="--host=aarch64-apple-darwin"
+            fi
+
+            (
+              cd "$build_dir"
+              PKG_CONFIG_LIBDIR=/nonexistent \
+              PKG_CONFIG_PATH= \
+              CC="clang -arch $arch -mmacosx-version-min=13.0" \
+              LIBEVENT_CORE_CFLAGS="-I$DEPS/$arch/include" \
+              LIBEVENT_CORE_LIBS="$DEPS/$arch/lib/libevent_core.a" \
+              LIBUTF8PROC_CFLAGS="-I$DEPS/$arch/include -DUTF8PROC_STATIC" \
+              LIBUTF8PROC_LIBS="$DEPS/$arch/lib/libutf8proc.a" \
+                "$GITHUB_WORKSPACE/configure" \
+                  $HOST_FLAG \
+                  --disable-debug \
+                  --enable-utf8proc \
+                  --disable-jemalloc \
+                  --with-TERM=tmux-256color \
+                  --prefix=/usr/local
+              gmake -j"$NCPU"
+              file ./tmux
+              file ./tmux | grep -q "$arch"
+              otool -L ./tmux
+              if otool -L ./tmux | grep -E '/opt/homebrew|/usr/local'; then
+                echo "Unexpected Homebrew runtime dependency detected" >&2
+                exit 1
+              fi
+
+              if [ "$arch" = "x86_64" ]; then
+                ./tmux -V
+                (
+                  cd "$GITHUB_WORKSPACE/regress"
+                  TEST_TMUX="$build_dir/tmux" EDITOR= VISUAL= sh check-names.sh
+                  TEST_TMUX="$build_dir/tmux" EDITOR= VISUAL= sh format-variables.sh
+                  TEST_TMUX="$build_dir/tmux" EDITOR= VISUAL= sh list-keys-sort-name.sh
+                  TEST_TMUX="$build_dir/tmux" EDITOR= VISUAL= sh copy-mode-easy-motion.sh
+                )
+              fi
+
+              gmake DESTDIR="$stage_dir" install
+            )
+
+            codesign --force --sign - "$stage_dir/usr/local/bin/tmux"
+            codesign -dv "$stage_dir/usr/local/bin/tmux"
+            tar -C "$stage_dir/usr/local" -czf "tmux-macos-${out_arch}.tar.gz" bin share
+          done
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmux-macos
+          path: tmux-macos-*.tar.gz
+
+  publish-macos:
+    name: Publish macOS Release
+    needs: [publish-linux, build-macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: tmux-macos
+          path: dist
+
+      - name: Attach macOS assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [ -z "$TAG" ]; then
+            echo "No release tag specified" >&2
+            exit 1
+          fi
+          gh release download "$TAG" -p 'SHA256SUMS.txt' -D dist --clobber 2>/dev/null || true
+          touch dist/SHA256SUMS.txt
+          grep -v 'tmux-macos-' dist/SHA256SUMS.txt > dist/SHA256SUMS.tmp || true
+          (cd dist && sha256sum tmux-macos-*.tar.gz) >> dist/SHA256SUMS.tmp
+          LC_ALL=C sort -k2 dist/SHA256SUMS.tmp > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
+          gh release upload "$TAG" dist/tmux-macos-*.tar.gz dist/SHA256SUMS.txt --clobber
